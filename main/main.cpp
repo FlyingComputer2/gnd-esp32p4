@@ -42,7 +42,7 @@
 #include "applets.hpp"
 #include "sys_applet/applet.hpp"
 #include "sys_applet/queries.hpp"
-#include "stats_service.hpp"
+#include "stats_service/stats_service.hpp"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
