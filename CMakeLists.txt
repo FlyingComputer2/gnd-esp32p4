@@ -68,6 +68,17 @@ if(NOT sys_applet_POPULATED)
     FetchContent_Populate(sys_applet)
 endif()
 
+# csv-logger (therooftopprinz/csv-logger): generic header-only CSV logger for the
+# stats streams (components/stats_service). The pin is the local commit until the
+# repo is pushed; build with -DFETCHCONTENT_SOURCE_DIR_CSV_LOGGER=<csv-logger> until then.
+FetchContent_Declare(csv_logger
+    GIT_REPOSITORY https://github.com/therooftopprinz/csv-logger.git
+    GIT_TAG ead88ec837d1dc2793f74d5cee30b2d82d38f71e)
+FetchContent_GetProperties(csv_logger)
+if(NOT csv_logger_POPULATED)
+    FetchContent_Populate(csv_logger)
+endif()
+
 set(EXTRA_COMPONENT_DIRS ${WINJECT_SDIO_PROXY_COMPONENT_DIRS}
                          ${winject_l3_SOURCE_DIR}/idf/winject_l3
                          ${WINJECT_FEC_SOURCE_DIR}/idf/winject_fec

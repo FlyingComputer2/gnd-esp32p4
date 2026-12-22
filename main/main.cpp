@@ -5,15 +5,17 @@
 // m-plane (UDP 2420), 6 rover vstreamer m-plane (UDP 5092), 7 rover tester
 // m-plane (UDP 5102), 8 rover clock-sync m-plane (UDP 5112), 9 rover udp_ota
 // (app, C6 and config files, UDP 2430), 10 rover system m-plane (get sys
-// cpu / heap / stack, UDP 5132), 11 rover files (udpfs, UDP 2440). 4-11 are
+// cpu / heap / stack, UDP 5132), 11 rover files (udpfs, UDP 2440), 12 rover csv
+// log lines (stats_service; forwarded unchanged to USB channel 6). 4-11 are
 // udp_server upstreams: replies go to the last sender, one operator at a time.
 // Buses as on the rover, swapped: sync a1/b2, video d4/c3, tester e5/f6,
 // rover_sample 28/17, L3 m-plane a6/6a, C6 m-plane c7/7c, vstreamer m-plane
 // d8/8d, tester console b4/4b, sync console c5/5c, udp_ota e9/9e, system
-// m-plane f3/3f, udpfs b1/1b.
+// m-plane f3/3f, udpfs b1/1b, csv log d2/2d.
 // USB IDs: 0 video, 1 MSP DisplayPort (TBA), 2 MSP RC telemetry (rover_sample),
 // 3 sync (krono synch requests from the Android app, answered against this
-// board's clock).
+// board's clock), 4 cli, 6 csv-log (csv-logger lines of this board and the
+// rover, one datagram each; the phone writes the files).
 #include <inttypes.h>
 #include <stdio.h>
 
@@ -40,6 +42,7 @@
 #include "applets.hpp"
 #include "sys_applet/applet.hpp"
 #include "sys_applet/queries.hpp"
+#include "stats_service.hpp"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
@@ -96,6 +99,9 @@ struct app_upstream {
 const app_upstream synch_up{{"synch_tx", "synch_rx"}, 16};
 const app_upstream bwtest_up{{"bwtest_tx", "bwtest_rx"}, 256};
 const app_upstream rc_up_queues{{"rc_tx", "rc_rx"}, 16};
+// Upstream 12: the rover's csv-logger lines arrive on csv_rx (csv_tx is the
+// rover-bound side, unused here). A tick's burst is ~50 datagrams.
+const app_upstream csv_up_queues{{"csv_tx", "csv_rx"}, 128};
 
 // The clock-sync server, the reference clock: answers each request as it
 // arrives, on the app reactor. The rover's sync pulse arrives on GPIO20 (JP1
@@ -104,8 +110,11 @@ constexpr int synch_capture_gpio = 20;
 
 void start_rc_bridge();
 void start_cli_bridge();
+void start_csv_bridge();
 // USB console bridge counters (channel 4, see start_cli_bridge).
 std::atomic<uint32_t> cli_requests{0}, cli_replies{0}, cli_drops{0};
+// MSP 0x4230 link frames sent to the phone (see start_link_stats_poll).
+std::atomic<uint32_t> link_frames{0};
 
 // Configures and starts the applets on the app reactor and their named
 // queues, before L3 starts. They live for the program.
@@ -174,6 +183,7 @@ void start_applets() {
 
     start_rc_bridge();
     start_cli_bridge();
+    start_csv_bridge();
 }
 
 // USB channel 3 "sync": the Android app runs a SynchClient against this
@@ -407,6 +417,118 @@ void start_cli_bridge() {
     cli_fd = fd;
 }
 
+// USB channel 6 "csv-log" (format csv-log-v1): the csv-logger lines of this
+// board and of the rover, one datagram (one CSV line) per record, newest
+// kept, drop-oldest. Receive-only for the phone. The size covers a whole 2 s
+// tick's burst (about 16 own lines plus 16 forwarded rover lines, plus
+// headers and snapshots), so a tick does not push out the previous one. Rover
+// lines come from l3's upstream 12 (csv_rx) and are forwarded unchanged; this
+// board's own come from the stats service. Nothing is queued while the phone
+// has no channel open: the lines are dropped and counted.
+constexpr uint16_t usb_csv_channel = 6;
+constexpr uint16_t usb_csv_mtu = 1445;
+constexpr size_t usb_csv_max_lines = 128;
+std::mutex csv_mu;
+std::deque<bfc::shared_sized_buffer> usb_csv_lines;
+std::atomic<uint32_t> csv_own_lines{0}, csv_fwd_lines{0}, csv_closed_drops{0}, csv_oversize_drops{0},
+    csv_evictions{0};
+
+bool csv_channel_open() { return usb_upstream_channel_open(usb_csv_channel); }
+
+// Any thread. False when the line was not queued (no phone, or too long).
+bool csv_push(bfc::shared_sized_buffer line, std::atomic<uint32_t> &counter) {
+    if (line.size() == 0 || line.size() > usb_csv_mtu) { ++csv_oversize_drops; return false; }
+    if (!csv_channel_open()) { ++csv_closed_drops; return false; }
+    {
+        std::lock_guard<std::mutex> lock(csv_mu);
+        if (usb_csv_lines.size() >= usb_csv_max_lines) {
+            usb_csv_lines.pop_front();
+            ++csv_evictions;
+        }
+        usb_csv_lines.push_back(std::move(line));
+    }
+    ++counter;
+    usb_upstream_wake();
+    return true;
+}
+
+void register_usb_csv() {
+    const esp_err_t err = usb_upstream_register_source(usb_csv_channel, "csv-log",
+        []() -> std::optional<bfc::shared_sized_buffer> {
+            std::lock_guard<std::mutex> lock(csv_mu);
+            if (usb_csv_lines.empty()) return std::nullopt;
+            auto line = std::move(usb_csv_lines.front());
+            usb_csv_lines.pop_front();
+            return line;
+        },
+        [] { return true; }, "csv-log-v1", usb_csv_mtu);
+    if (err != ESP_OK) printf("GROUND_USB_CSV register failed err=0x%x\n", err);
+}
+
+// Upstream 12 on the app reactor: each datagram from the rover, as it arrives,
+// goes to the USB queue unchanged (the rov. prefix keeps it apart from gnd.).
+void start_csv_bridge() {
+    using queues = bfc::cv_reactor_circular_lossy_queue_registry<bfc::shared_sized_buffer>;
+    auto reactor = bfc::default_reactor_registry::get_instance().get(apps_reactor_name);
+    auto from_l3 = queues::get_instance().get(csv_up_queues.names.from_l3);
+    if (!reactor || !from_l3) {
+        printf("GROUND_CSV_BRIDGE no reactor or queue\n");
+        return;
+    }
+    reactor->add_read_rdy(*from_l3, [from_l3] {
+        for (size_t i = 0; i < 64; ++i) {
+            auto line = from_l3->pop();
+            if (!line) return;
+            csv_push(std::move(*line), csv_fwd_lines);
+        }
+    });
+    from_l3->set_reactor(reactor);
+}
+
+// The stats service (csv-logger streams): this board's counters every 2 s,
+// to USB channel 6.
+stats_service::service g_stats;
+
+void start_stats(const winject::L3 &l3) {
+    stats_service::config cfg;
+    cfg.device = "gnd";
+    cfg.mtu = usb_csv_mtu;
+    cfg.send = [](const uint8_t *data, size_t len) {
+        return csv_push(bfc::shared_sized_buffer::copy_from(data, len), csv_own_lines);
+    };
+    cfg.ready = [] { return csv_channel_open(); };
+    cfg.radio_rx_queue = [](size_t *depth, size_t *capacity) {
+        if (radio_rx) {
+            *depth = radio_rx->size();
+            *capacity = radio_rx->capacity();
+        }
+    };
+    g_stats.configure(std::move(cfg));
+    // The bridges' counters (this file's own): USB console, RC and csv forwarding.
+    auto &bridge = g_stats.add_logger("bridge_stat",
+        {"cli_requests", "cli_replies", "cli_drops", "rc_up_frames", "rc_up_drops", "rc_down_frames",
+         "link_frames", "csv_own_lines", "csv_fwd_lines", "csv_closed_drops", "csv_oversize_drops",
+         "csv_evictions"},
+        csv_logger::every_row);
+    g_stats.add_sampler([&bridge] {
+        bridge.batch_begin();
+        bridge.column(0, cli_requests.load());
+        bridge.column(1, cli_replies.load());
+        bridge.column(2, cli_drops.load());
+        bridge.column(3, rc_up_frames.load());
+        bridge.column(4, rc_up_drops.load());
+        bridge.column(5, rc_down_frames.load());
+        bridge.column(6, link_frames.load());
+        bridge.column(7, csv_own_lines.load());
+        bridge.column(8, csv_fwd_lines.load());
+        bridge.column(9, csv_closed_drops.load());
+        bridge.column(10, csv_oversize_drops.load());
+        bridge.column(11, csv_evictions.load());
+        bridge.batch_end();
+    });
+    if (!g_stats.start(l3)) printf("GROUND_STATS_FAILED\n");
+}
+
 // Ground side of the rover -> ground air link, for the phone's OSD (ROVTX
 // line): every 500 ms the RSSI of the rover's frames at our C6 (radio_info)
 // and l3's receive counters summed over all upstreams (air bytes and frames,
@@ -415,7 +537,6 @@ void start_cli_bridge() {
 // telemetry: rssi:i8 (0 = unknown) link_ms:u32 (this board's monotonic ms at
 // the sample) rx_bytes:u32 rx_packets:u32 rx_lost:u32, free-running.
 constexpr uint16_t msp_func_ground_link = 0x4230;
-std::atomic<uint32_t> link_frames{0};
 
 bfc::shared_sized_buffer msp_v2_frame(char dir, uint16_t func, const uint8_t *payload, size_t len) {
     std::vector<uint8_t> f;
@@ -810,13 +931,32 @@ static void *l3_main(void *)
         if (m.index != 11) control_fec(u);
         cfg.upstreams.push_back(u);
     }
+    // Upstream 12: the rover's csv-logger lines (stats_service on the rover), RS 6/18
+    // as on the rover (buses the other way round: rover tx 2d / rx d2). Queue mode:
+    // each datagram lands in csv_rx and start_csv_bridge forwards it to USB channel
+    // 6. This board sends nothing on it.
+    winject::core::UpstreamConfig rover_csv;
+    rover_csv.index = 12;
+    rover_csv.mode = winject::core::UpstreamMode::queue;
+    rover_csv.bus_tx = 0xd2;
+    rover_csv.bus_rx = 0x2d;
+    rover_csv.endpoint.rx = csv_up_queues.names.to_l3;
+    rover_csv.endpoint.tx = csv_up_queues.names.from_l3;
+    rover_csv.reactor = radio_reactor_name;
+    rover_csv.scheduler_budget = 256;
+    rover_csv.rx_queue_capacity = 128;
+    rover_csv.fec_type = winject::core::FecType::RsBlockErasure;
+    rover_csv.fec_k = 6;
+    rover_csv.fec_n = 18;
+    rover_csv.fec_timeout_ms = 100;
+    cfg.upstreams.push_back(rover_csv);
     cfg.on_upstream_queue = [](size_t index, std::shared_ptr<winject::core::UpstreamQueue> up)
     {
         if (index == 1)
         {
             ESP_ERROR_CHECK(ground_video_start(std::move(up)));
             ESP_ERROR_CHECK(usb_upstream_start());
-            printf("GROUND_READY usb=v2 video=0 msp_displayport=1:tba msp_rc_telemetry=2 sync=3 cli=4\n");
+            printf("GROUND_READY usb=v2 video=0 msp_displayport=1:tba msp_rc_telemetry=2 sync=3 cli=4 csv_log=6\n");
         }
     };
     // l3's UDP console, on the app reactor like l3 itself.
@@ -824,6 +964,7 @@ static void *l3_main(void *)
     auto started = [&](const winject::L3& l3)
     {
         start_link_stats_poll(l3);
+        start_stats(l3);
         if (!cfg.console_in.empty())
         {
             const winject::Status s =
@@ -856,6 +997,8 @@ extern "C" void app_main(void)
         nvs_flash_erase();
         nvs_flash_init();
     }
+    // The csv-logger boot number (an NVS counter), before any logger exists.
+    printf("GROUND_BOOT number=%u\n", (unsigned)stats_service::next_boot_number());
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
 
@@ -871,7 +1014,7 @@ extern "C" void app_main(void)
 
     start_radio_queues();
     using queues = bfc::cv_reactor_circular_lossy_queue_registry<bfc::shared_sized_buffer>;
-    for (const app_upstream *u : {&synch_up, &bwtest_up, &rc_up_queues}) {
+    for (const app_upstream *u : {&synch_up, &bwtest_up, &rc_up_queues, &csv_up_queues}) {
         for (const std::string *name : {&u->names.to_l3, &u->names.from_l3}) {
             auto q = std::make_shared<winject::core::ReactiveLossyQueue>();
             q->set_capacity(u->capacity);
@@ -905,6 +1048,7 @@ extern "C" void app_main(void)
     register_usb_synch();
     register_usb_rc();
     register_usb_cli();
+    register_usb_csv();
     winject_proxy_config_t cfg = WINJECT_PROXY_CONFIG_DEFAULT();
     cfg.dplane_tx_queue = radio_tx_name;
     cfg.dplane_rx_queue = radio_rx_name;

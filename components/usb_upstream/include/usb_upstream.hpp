@@ -10,6 +10,10 @@ esp_err_t usb_upstream_register(uint16_t channel, const char *name,
                                 std::shared_ptr<winject::core::UpstreamQueue> upstream,
                                 uint16_t mtu = 1445);
 esp_err_t usb_upstream_start();
+// Whether the phone has the channel open now (the app is running and opened
+// it). For producers that should not queue for nobody. Takes the USB lock:
+// not from a register callback.
+bool usb_upstream_channel_open(uint16_t id);
 // Wakes the USB service now (a producer queued a packet) instead of at its next tick.
 void usb_upstream_wake();
 void usb_upstream_log_stats();

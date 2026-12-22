@@ -127,9 +127,11 @@ int main()
     assert(descriptor.find("rtp-h264-v1") != std::string::npos);
     assert(descriptor.find("\"read_only\":true") != std::string::npos);
     local.push_back(bfc::shared_sized_buffer::copy_from("old", 3));
+    assert(!usb_upstream_channel_open(7) && !usb_upstream_channel_open(99));  // listed, not opened yet
     auto opened = command(9, "{\"op\":\"open\",\"channel\":7,\"rx_window\":1}");
     std::string limits(opened.payload.begin(), opened.payload.end());
     assert(limits.find("rtp-h264-v1") != std::string::npos && local.empty());
+    assert(usb_upstream_channel_open(7));  // the phone opened it: producers may queue now
     local.push_back(bfc::shared_sized_buffer::copy_from("rtp", 3));
     auto media = decode(next_record(), 900);
     assert(media.channel == 7 && media.payload == std::vector<uint8_t>({'r','t','p'}));
