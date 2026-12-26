@@ -578,6 +578,12 @@ extern "C" bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
     return tud_control_xfer(rhport, req, response, sizeof(response));
 }
 #endif
+bool usb_upstream_channel_open(uint16_t id)
+{
+    std::lock_guard<std::mutex> lock(io);
+    const Channel *c = find(id);
+    return c && c->open && !c->closed;
+}
 esp_err_t usb_upstream_register(uint16_t id, const char *name,
                                 std::shared_ptr<winject::core::UpstreamQueue> up, uint16_t mtu)
 {

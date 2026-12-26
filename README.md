@@ -21,6 +21,7 @@ See [video pipeline and multicast setup](docs/video-pipeline.md).
 | 2 | MSP RC telemetry (rover_sample) | Bidirectional `msp-rc` (`rc-v1`): MSP v2 frames to and from L3 upstream 3, unchanged |
 | 3 | Clock sync | Bidirectional `sync` (`synch-v1`): krono rtt against this board's clock |
 | 4 | Text consoles | Bidirectional `cli` (`cli-v1`): `[u16 port BE][line]` to this board's `127.0.0.1:<port>` (l3 2400, sys 5130, rover relays 2410 / 5092 / 5132, ...); each reply datagram back as `[u16 source port][text]`, split at the MTU. For a phone with no IP route to the board. `get sys cli` on 5130 counts requests / replies / drops |
+| 6 | CSV log lines (`csv-log-v1`), receive-only for the phone | One csv-logger line per record, from this board (`gnd.`) and the rover (`rov.`, L3 upstream 12); dropped and counted while the channel is closed |
 
 All unsigned IDs 0–65535 are supported by the transport. Management is selected
 by record kind and never routed as channel-0 video. See the [wire/API specification](docs/usb-upstream-proxy.md).
@@ -59,6 +60,7 @@ channel 1, OFDM_24M, 20 dBm. Upstreams (buses follow the flow, not the index):
 | 9 | Rover udp_ota (its app, its C6, config files): UDP server `0.0.0.0:2430` (one client at a time); the rover forwards it to udp_ota on UDP 3232 (SDIO proxy `tools/udp_ota.py <ground>:2430 flash <app.bin> --reboot`, `flash-c6`, `fs-get` / `fs-put`) | e9 / 9e | RS 2/5 (the tool also retransmits) |
 | 10 | Rover system m-plane: UDP server `0.0.0.0:5132`; the rover's sys applet serves it on its upstream (`get sys cpu\|heap\|stack\|uptime\|reset\|version\|sd\|udpfs`) | f3 / 3f | RS 2/5 |
 | 11 | Rover files (udpfs, [FlyingComputer2/udpfs](https://github.com/FlyingComputer2/udpfs)): UDP server `0.0.0.0:2440` (one client at a time); the rover's udpfs serves it on its upstream (`udpfs get <ground>:/sdcard/photo/rov_0001.jpg .`) | b1 / 1b | none (every request is safe to resend; the client resends) |
+| 12 | Rover csv log lines ([stats service](https://github.com/FlyingComputer2/stats-service-esp32p4)), rover to ground only: named queues `csv_tx` / `csv_rx`, forwarded unchanged to USB channel 6 | d2 / 2d | RS 6/18, 100 ms flush |
 
 Upstream 3 carries the rover's rover_sample protocol, MSP v2 with one frame per datagram (wire, messages and
 the rover's console: rov-esp32p4 README, "RC car"). This board does not parse it. Frames from USB channel 2

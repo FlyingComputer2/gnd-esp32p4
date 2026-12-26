@@ -68,12 +68,33 @@ if(NOT sys_applet_POPULATED)
     FetchContent_Populate(sys_applet)
 endif()
 
+# csv-logger (therooftopprinz/csv-logger): generic header-only CSV logger for the
+# stats streams. Not yet on its main branch: the pin is on feature/header-only-core.
+FetchContent_Declare(csv_logger
+    GIT_REPOSITORY https://github.com/therooftopprinz/csv-logger.git
+    GIT_TAG 78db6576c6a93157205b772e9adce045aa2ce94b)
+FetchContent_GetProperties(csv_logger)
+if(NOT csv_logger_POPULATED)
+    FetchContent_Populate(csv_logger)
+endif()
+
+# The stats service (link + system statistics as csv-logger streams), shared with
+# rov-esp32p4. It uses this firmware's bfc and csv_logger and pins none.
+FetchContent_Declare(stats_service
+    GIT_REPOSITORY https://github.com/FlyingComputer2/stats-service-esp32p4.git
+    GIT_TAG 452a7544f9f1e1a89961621f3efd34c3662edb7c)
+FetchContent_GetProperties(stats_service)
+if(NOT stats_service_POPULATED)
+    FetchContent_Populate(stats_service)
+endif()
+
 set(EXTRA_COMPONENT_DIRS ${WINJECT_SDIO_PROXY_COMPONENT_DIRS}
                          ${winject_l3_SOURCE_DIR}/idf/winject_l3
                          ${WINJECT_FEC_SOURCE_DIR}/idf/winject_fec
                          ${winject_l3_SOURCE_DIR}/idf/app_bwtest
                          ${krono_SOURCE_DIR}/idf/krono
-                         ${sys_applet_SOURCE_DIR}/idf/sys_applet)
+                         ${sys_applet_SOURCE_DIR}/idf/sys_applet
+                         ${stats_service_SOURCE_DIR}/idf/stats_service)
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 # Embedded scheduling can hold a queued parity shard past the desktop 5 ms
 # floor of the FEC receiver's give-up margin.
