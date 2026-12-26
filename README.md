@@ -44,12 +44,12 @@ Normal C6 firmware is unchanged. Connect Android in USB host/OTG mode to the
 board's **High Speed USB (USB3)** port; use CH340 for flash and logs.
 
 L3 uses the local SDIO proxy through in-process radio queues; management uses loopback UDP 22. Domain 0xB00B,
-channel 1, OFDM_24M, 20 dBm. Upstreams (buses follow the flow, not the index):
+channel 14, CCK_11M_L, 20 dBm. Upstreams (buses follow the flow, not the index):
 
 | id | Stream | Buses (tx / rx) | FEC |
 |----|--------|-----------------|-----|
 | 0 | Clock sync, krono SynchServer (reference clock), UDP console 5110 | a1 / b2 | none |
-| 1 | Video | d4 / c3 | RS 6/8, 4 ms spread, as the rover's (decodes the video, protects the reverse reports) |
+| 1 | Video | d4 / c3 | RS 6/8, 4 ms spread, for the reverse reports only (the rover's video is 6/12, 50 ms spread, decoded from its shard headers) |
 | 2 | Bandwidth tester, app_bwtest, UDP console 5100 (`test_send <offer_kbps> <duration_ms>`, `stats`, `clr`) | e5 / f6 | none |
 | 3 | RC car (rover_sample): RC up, telemetry down; bridged to USB channel 2 and UDP 5120 | 28 / 17 | RS 2/5 |
 | 4 | Rover L3 m-plane: UDP server `0.0.0.0:2410`, replies go to the last sender (one operator at a time); replies over ~1445 B are dropped | a6 / 6a | RS 2/5 |
@@ -88,7 +88,7 @@ on JP1 pin 6. The wire is active low and Hi-Z at rest: the rover's pin is open d
 with the internal pull-up and a falling-edge interrupt. Console `status` on UDP 5110; protocol in krono
 `docs/synch.md`, usage in the rov-esp32p4 README.
 These must match the rover (with buses swapped). Video FEC is l3's: the rover sends upstream 1 with FEC
-6/8 and this board's l3 decodes it; P4 returns receiver feedback with upstream 1's air counters. The manager console is bound to
+6/12 and this board's l3 decodes it; P4 returns receiver feedback with upstream 1's air counters. The manager console is bound to
 0.0.0.0:2400 (no authentication; Ethernet is an internal link). UDP 2420 reaches the rover C6 radio m-plane over
 upstream 5. It is also unauthenticated and can change the rover radio's channel, power and modulation or reset it.
 UDP 5092 reaches the rover vstreamer m-plane over upstream 6; it is unauthenticated and can reconfigure the rover

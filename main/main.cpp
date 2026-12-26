@@ -779,9 +779,10 @@ static esp_err_t start_ethernet(void)
 static void *l3_main(void *)
 {
     winject::Config cfg;
-    cfg.channel = 1;
-    cfg.modulation = "OFDM_24M";
-    cfg.power_dbm = 20;  // asks for the C6 maximum (driver 88, ~13.6 dBm on OFDM_24M)
+    // Long-range boot default; the rover's config/winject.conf boots on the same channel.
+    cfg.channel = 14;
+    cfg.modulation = "CCK_11M_L";
+    cfg.power_dbm = 20;  // asks for the C6 maximum; it applies 12 dBm on CCK_11M_L
     cfg.domain = 0xB00B;
     cfg.stats_sec = 10;
     cfg.radio_device.mplane.sin_family = AF_INET;
@@ -813,10 +814,9 @@ static void *l3_main(void *)
     video.bus_rx = 0xc3;
     video.rx_queue_capacity = 256;
     video.scheduler_budget = 4096;
-    // The same FEC as the rover's upstream 1 (6/8, 4 ms spread): l3 decodes
-    // the rover's video from the shard headers, and this side's link reports
-    // go out protected too. Matching settings keep the FEC-mismatch counter
-    // (air_rx_fec_unexpected) meaningful.
+    // l3 decodes the rover's video (6/12, 50 ms spread) from the shard headers,
+    // whatever is set here: this k/n only protects this side's link reports.
+    // 6/8 keeps the uplink small. FEC must stay on, or air_rx_fec_unexpected counts.
     video.fec_type = winject::core::FecType::RsBlockErasure;
     video.fec_k = 6;
     video.fec_n = 8;
